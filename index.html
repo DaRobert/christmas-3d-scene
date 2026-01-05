@@ -1,0 +1,547 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>3D 聖誕造景</title>
+    <style>
+        body {
+            margin: 0;
+            overflow: hidden;
+            font-family: "Microsoft JhengHei", "Heiti TC", sans-serif;
+            background-color: #000;
+        }
+        #canvas-container {
+            width: 100vw;
+            height: 100vh;
+            display: block;
+        }
+        #ui-container {
+            position: absolute;
+            top: 20px;
+            left: 20px;
+            color: white;
+            z-index: 10;
+            pointer-events: none; /* 讓點擊穿透到畫布，除非點擊按鈕 */
+        }
+        h1 {
+            margin: 0;
+            font-size: 2.5rem;
+            text-shadow: 0 0 10px rgba(255, 215, 0, 0.8);
+            letter-spacing: 2px;
+        }
+        p {
+            font-size: 1rem;
+            opacity: 0.8;
+            margin-top: 5px;
+        }
+        .controls {
+            margin-top: 20px;
+            pointer-events: auto;
+            display: flex;
+            gap: 10px;
+            flex-wrap: wrap;
+        }
+        button {
+            background: rgba(255, 255, 255, 0.2);
+            border: 1px solid rgba(255, 255, 255, 0.5);
+            color: white;
+            padding: 8px 16px;
+            border-radius: 20px;
+            cursor: pointer;
+            backdrop-filter: blur(5px);
+            transition: all 0.3s;
+            font-family: inherit;
+        }
+        button:hover {
+            background: rgba(255, 255, 255, 0.4);
+            transform: scale(1.05);
+        }
+        button.active {
+            background: rgba(255, 215, 0, 0.6);
+            border-color: #ffd700;
+            color: #000;
+            font-weight: bold;
+        }
+        #loading {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            color: white;
+            font-size: 1.2rem;
+            transition: opacity 0.5s;
+        }
+    </style>
+</head>
+<body>
+
+    <div id="loading">正在佈置聖誕場景...</div>
+
+    <div id="ui-container">
+        <h1>🎄 聖誕快樂</h1>
+        <p>拖曳畫面旋轉視角 • 滾動縮放</p>
+        <div class="controls">
+            <button id="toggle-snow">❄️ 暫停下雪</button>
+            <button id="toggle-lights">💡 聖誕燈飾</button>
+            <button id="toggle-daynight">🌙 切換晝夜</button>
+        </div>
+    </div>
+
+    <div id="canvas-container"></div>
+
+    <!-- 引入 Three.js -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <!-- 引入 OrbitControls 用於滑鼠控制 -->
+    <script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+
+    <script>
+        // 變數宣告
+        let scene, camera, renderer, controls;
+        let snowSystem, snowGeo;
+        let clock = new THREE.Clock();
+        let treeLights = [];
+        let isNight = true;
+        let isSnowing = true;
+        
+        const COLORS = {
+            white: 0xffffff,
+            snow: 0xffffff,
+            treeGreen: 0x2d4c1e,
+            wood: 0x5c4033,
+            skyNight: 0x0f2027,
+            skyDay: 0x87CEEB,
+            gold: 0xFFD700,
+            red: 0xC41E3A,
+            orange: 0xFFA500
+        };
+
+        function init() {
+            // 1. 場景設定
+            scene = new THREE.Scene();
+            scene.background = new THREE.Color(COLORS.skyNight);
+            scene.fog = new THREE.FogExp2(COLORS.skyNight, 0.02);
+
+            // 2. 相機設定
+            camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.1, 1000);
+            camera.position.set(0, 15, 30);
+
+            // 3. 渲染器設定
+            renderer = new THREE.WebGLRenderer({ antialias: true });
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            renderer.shadowMap.enabled = true;
+            renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+            document.getElementById('canvas-container').appendChild(renderer.domElement);
+
+            // 4. 控制器 (OrbitControls)
+            controls = new THREE.OrbitControls(camera, renderer.domElement);
+            controls.enableDamping = true;
+            controls.dampingFactor = 0.05;
+            controls.maxPolarAngle = Math.PI / 2 - 0.05; // 防止穿入地下
+            controls.minDistance = 10;
+            controls.maxDistance = 50;
+
+            // 5. 燈光
+            setupLights();
+
+            // 6. 物件建立
+            createGround();
+            createSnowflakes();
+            createEnvironment(); // 樹木、石頭等
+            createHouse(5, 0, -5);
+            createSnowman(-6, 0, 4);
+
+            // 7. 事件監聽
+            window.addEventListener('resize', onWindowResize, false);
+            setupUI();
+
+            // 移除載入文字
+            document.getElementById('loading').style.opacity = 0;
+            setTimeout(() => document.getElementById('loading').remove(), 500);
+
+            // 開始動畫迴圈
+            animate();
+        }
+
+        function setupLights() {
+            // 環境光
+            const ambientLight = new THREE.AmbientLight(0xffffff, 0.3);
+            scene.add(ambientLight);
+
+            // 月光/日光 (定向光)
+            const dirLight = new THREE.DirectionalLight(0xffffff, 0.8);
+            dirLight.position.set(-10, 20, -10);
+            dirLight.castShadow = true;
+            dirLight.shadow.mapSize.width = 2048;
+            dirLight.shadow.mapSize.height = 2048;
+            dirLight.shadow.camera.near = 0.5;
+            dirLight.shadow.camera.far = 500;
+            dirLight.shadow.camera.left = -50;
+            dirLight.shadow.camera.right = 50;
+            dirLight.shadow.camera.top = 50;
+            dirLight.shadow.camera.bottom = -50;
+            scene.add(dirLight);
+            scene.userData.dirLight = dirLight; // 存起來之後改顏色
+        }
+
+        function createGround() {
+            // 建立起伏的雪地
+            const geometry = new THREE.PlaneGeometry(100, 100, 64, 64);
+            
+            // 簡單的頂點位移製造地形起伏
+            const count = geometry.attributes.position.count;
+            for (let i = 0; i < count; i++) {
+                const x = geometry.attributes.position.getX(i);
+                const y = geometry.attributes.position.getY(i);
+                // 產生一些隨機高度，中間平坦一點
+                const dist = Math.sqrt(x*x + y*y);
+                let z = Math.sin(x * 0.2) * Math.cos(y * 0.2) * 1.5; 
+                if (dist < 10) z *= 0.2; // 中心平坦
+                geometry.attributes.position.setZ(i, z);
+            }
+            geometry.computeVertexNormals();
+
+            const material = new THREE.MeshStandardMaterial({ 
+                color: COLORS.snow,
+                roughness: 1,
+                metalness: 0
+            });
+            const ground = new THREE.Mesh(geometry, material);
+            ground.rotation.x = -Math.PI / 2;
+            ground.receiveShadow = true;
+            scene.add(ground);
+        }
+
+        function createSnowflakes() {
+            snowGeo = new THREE.BufferGeometry();
+            const snowCount = 2000;
+            const posArray = new Float32Array(snowCount * 3);
+            const velocityArray = [];
+
+            for(let i=0; i < snowCount * 3; i+=3) {
+                posArray[i] = (Math.random() - 0.5) * 80;     // x
+                posArray[i+1] = Math.random() * 40;           // y (height)
+                posArray[i+2] = (Math.random() - 0.5) * 80;   // z
+                
+                velocityArray.push({
+                    y: Math.random() * 0.1 + 0.05,
+                    x: (Math.random() - 0.5) * 0.02,
+                    z: (Math.random() - 0.5) * 0.02
+                });
+            }
+
+            snowGeo.setAttribute('position', new THREE.BufferAttribute(posArray, 3));
+            snowGeo.userData = { velocities: velocityArray };
+
+            // 製作圓形貼圖
+            const canvas = document.createElement('canvas');
+            canvas.width = 32;
+            canvas.height = 32;
+            const context = canvas.getContext('2d');
+            const gradient = context.createRadialGradient(16, 16, 0, 16, 16, 16);
+            gradient.addColorStop(0, 'rgba(255,255,255,1)');
+            gradient.addColorStop(1, 'rgba(255,255,255,0)');
+            context.fillStyle = gradient;
+            context.fillRect(0, 0, 32, 32);
+            const texture = new THREE.CanvasTexture(canvas);
+
+            const material = new THREE.PointsMaterial({
+                color: 0xffffff,
+                size: 0.5,
+                map: texture,
+                transparent: true,
+                depthWrite: false,
+                blending: THREE.AdditiveBlending
+            });
+
+            snowSystem = new THREE.Points(snowGeo, material);
+            scene.add(snowSystem);
+        }
+
+        function createTree(x, z, scale = 1) {
+            const treeGroup = new THREE.Group();
+            
+            // 樹幹
+            const trunkGeo = new THREE.CylinderGeometry(0.2 * scale, 0.4 * scale, 1.5 * scale, 8);
+            const trunkMat = new THREE.MeshStandardMaterial({ color: COLORS.wood });
+            const trunk = new THREE.Mesh(trunkGeo, trunkMat);
+            trunk.position.y = 0.75 * scale;
+            trunk.castShadow = true;
+            treeGroup.add(trunk);
+
+            // 葉子 (三層)
+            const leavesMat = new THREE.MeshStandardMaterial({ color: COLORS.treeGreen, roughness: 0.8 });
+            
+            for(let i=0; i<3; i++) {
+                const levelScale = 1 - (i * 0.2);
+                const coneGeo = new THREE.ConeGeometry(1.5 * scale * levelScale, 2 * scale, 8);
+                const cone = new THREE.Mesh(coneGeo, leavesMat);
+                cone.position.y = (1.8 + i * 1.2) * scale;
+                cone.castShadow = true;
+                treeGroup.add(cone);
+
+                // 裝飾品 (球)
+                if (Math.random() > 0.3) {
+                    addOrnaments(treeGroup, cone, scale * levelScale, (1.8 + i * 1.2) * scale);
+                }
+            }
+
+            treeGroup.position.set(x, 0, z);
+            
+            // 隨機旋轉一點
+            treeGroup.rotation.y = Math.random() * Math.PI;
+            
+            scene.add(treeGroup);
+        }
+
+        function addOrnaments(group, cone, radius, yPos) {
+            const colors = [COLORS.red, COLORS.gold, 0x3366ff, 0xffffff];
+            for (let j = 0; j < 6; j++) {
+                const angle = (j / 6) * Math.PI * 2 + Math.random();
+                const orbGeo = new THREE.SphereGeometry(0.15, 8, 8);
+                const orbMat = new THREE.MeshStandardMaterial({ 
+                    color: colors[Math.floor(Math.random() * colors.length)],
+                    metalness: 0.5,
+                    roughness: 0.2,
+                    emissive: 0x222222
+                });
+                const orb = new THREE.Mesh(orbGeo, orbMat);
+                
+                // 簡單計算位置在圓錐表面附近
+                const r = radius * 0.8; 
+                orb.position.set(Math.cos(angle) * r, yPos - 0.5, Math.sin(angle) * r);
+                group.add(orb);
+                
+                // 儲存為可控制的燈光物件 (雖然這裡只是自發光材質)
+                treeLights.push(orbMat);
+            }
+        }
+
+        function createHouse(x, y, z) {
+            const houseGroup = new THREE.Group();
+
+            // 主體
+            const bodyGeo = new THREE.BoxGeometry(5, 4, 4);
+            const bodyMat = new THREE.MeshStandardMaterial({ color: 0x8B4513 }); // 巧克力色
+            const body = new THREE.Mesh(bodyGeo, bodyMat);
+            body.position.y = 2;
+            body.castShadow = true;
+            body.receiveShadow = true;
+            houseGroup.add(body);
+
+            // 屋頂
+            const roofGeo = new THREE.ConeGeometry(4.5, 3, 4);
+            const roofMat = new THREE.MeshStandardMaterial({ color: 0x800000 }); // 深紅
+            const roof = new THREE.Mesh(roofGeo, roofMat);
+            roof.position.y = 5.5;
+            roof.rotation.y = Math.PI / 4;
+            roof.castShadow = true;
+            houseGroup.add(roof);
+
+            // 屋頂積雪
+            const snowRoofGeo = new THREE.ConeGeometry(4.6, 2.8, 4);
+            const snowMat = new THREE.MeshStandardMaterial({ color: COLORS.snow });
+            const snowRoof = new THREE.Mesh(snowRoofGeo, snowMat);
+            snowRoof.position.y = 5.6;
+            snowRoof.rotation.y = Math.PI / 4;
+            snowRoof.scale.set(1, 0.9, 1); // 稍微扁一點，露出屋簷
+            houseGroup.add(snowRoof);
+
+            // 門
+            const doorGeo = new THREE.PlaneGeometry(1.2, 2.5);
+            const doorMat = new THREE.MeshStandardMaterial({ color: 0x4a3c31 });
+            const door = new THREE.Mesh(doorGeo, doorMat);
+            door.position.set(0, 1.25, 2.01);
+            houseGroup.add(door);
+
+            // 窗戶 (發光)
+            const windowGeo = new THREE.PlaneGeometry(1, 1);
+            const windowMat = new THREE.MeshBasicMaterial({ color: 0xffffaa }); // 溫暖黃光
+            
+            const w1 = new THREE.Mesh(windowGeo, windowMat);
+            w1.position.set(-1.5, 2.5, 2.01);
+            houseGroup.add(w1);
+
+            const w2 = new THREE.Mesh(windowGeo, windowMat);
+            w2.position.set(1.5, 2.5, 2.01);
+            houseGroup.add(w2);
+
+            // 門口的燈
+            const lampLight = new THREE.PointLight(0xffaa00, 1, 10);
+            lampLight.position.set(0, 3, 2.5);
+            houseGroup.add(lampLight);
+
+            houseGroup.position.set(x, y, z);
+            scene.add(houseGroup);
+        }
+
+        function createSnowman(x, y, z) {
+            const snowmanGroup = new THREE.Group();
+
+            const snowMat = new THREE.MeshStandardMaterial({ 
+                color: COLORS.snow, 
+                roughness: 0.5 
+            });
+
+            // 身體 (下)
+            const bot = new THREE.Mesh(new THREE.SphereGeometry(1.2, 16, 16), snowMat);
+            bot.position.y = 1;
+            bot.castShadow = true;
+            snowmanGroup.add(bot);
+
+            // 身體 (中)
+            const mid = new THREE.Mesh(new THREE.SphereGeometry(0.9, 16, 16), snowMat);
+            mid.position.y = 2.6;
+            mid.castShadow = true;
+            snowmanGroup.add(mid);
+
+            // 頭
+            const head = new THREE.Mesh(new THREE.SphereGeometry(0.6, 16, 16), snowMat);
+            head.position.y = 3.8;
+            head.castShadow = true;
+            snowmanGroup.add(head);
+
+            // 眼睛
+            const eyeGeo = new THREE.SphereGeometry(0.08, 8, 8);
+            const blackMat = new THREE.MeshStandardMaterial({ color: 0x000000 });
+            const eyeL = new THREE.Mesh(eyeGeo, blackMat);
+            eyeL.position.set(-0.2, 3.9, 0.5);
+            const eyeR = new THREE.Mesh(eyeGeo, blackMat);
+            eyeR.position.set(0.2, 3.9, 0.5);
+            snowmanGroup.add(eyeL);
+            snowmanGroup.add(eyeR);
+
+            // 鼻子
+            const noseGeo = new THREE.ConeGeometry(0.08, 0.4, 8);
+            const noseMat = new THREE.MeshStandardMaterial({ color: COLORS.orange });
+            const nose = new THREE.Mesh(noseGeo, noseMat);
+            nose.position.set(0, 3.8, 0.6);
+            nose.rotation.x = Math.PI / 2;
+            snowmanGroup.add(nose);
+
+            // 手
+            const stickGeo = new THREE.CylinderGeometry(0.02, 0.02, 1.2);
+            const stickMat = new THREE.MeshStandardMaterial({ color: COLORS.wood });
+            const armL = new THREE.Mesh(stickGeo, stickMat);
+            armL.position.set(-1, 2.8, 0);
+            armL.rotation.z = Math.PI / 3;
+            const armR = new THREE.Mesh(stickGeo, stickMat);
+            armR.position.set(1, 2.8, 0);
+            armR.rotation.z = -Math.PI / 3;
+            snowmanGroup.add(armL);
+            snowmanGroup.add(armR);
+
+            snowmanGroup.position.set(x, y, z);
+            snowmanGroup.rotation.y = 0.5; // 面向相機一點
+            scene.add(snowmanGroup);
+        }
+
+        function createEnvironment() {
+            // 隨機產生樹林
+            for(let i=0; i<30; i++) {
+                const angle = Math.random() * Math.PI * 2;
+                const radius = 10 + Math.random() * 25; // 遠離中心
+                const x = Math.cos(angle) * radius;
+                const z = Math.sin(angle) * radius;
+                const scale = 0.8 + Math.random() * 0.6;
+                createTree(x, z, scale);
+            }
+        }
+
+        function animate() {
+            requestAnimationFrame(animate);
+
+            const delta = clock.getDelta();
+
+            // 雪花動畫
+            if (isSnowing && snowSystem) {
+                const positions = snowSystem.geometry.attributes.position.array;
+                const velocities = snowSystem.geometry.userData.velocities;
+                
+                for(let i=0; i < velocities.length; i++) {
+                    const idx = i * 3;
+                    // Y軸移動
+                    positions[idx+1] -= velocities[i].y;
+                    // X/Z 軸飄動
+                    positions[idx] -= velocities[i].x;
+                    positions[idx+2] -= velocities[i].z;
+
+                    // 重置位置
+                    if (positions[idx+1] < 0) {
+                        positions[idx+1] = 40;
+                        positions[idx] = (Math.random() - 0.5) * 80;
+                        positions[idx+2] = (Math.random() - 0.5) * 80;
+                    }
+                }
+                snowSystem.geometry.attributes.position.needsUpdate = true;
+                // 旋轉整個雪花系統增加動態感
+                snowSystem.rotation.y += 0.001;
+            }
+
+            // 控制器更新
+            controls.update();
+
+            renderer.render(scene, camera);
+        }
+
+        function onWindowResize() {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        }
+
+        function setupUI() {
+            // 下雪開關
+            const btnSnow = document.getElementById('toggle-snow');
+            btnSnow.addEventListener('click', () => {
+                isSnowing = !isSnowing;
+                snowSystem.visible = isSnowing;
+                btnSnow.textContent = isSnowing ? '❄️ 暫停下雪' : '❄️ 開始下雪';
+                btnSnow.classList.toggle('active');
+            });
+
+            // 燈飾開關
+            const btnLights = document.getElementById('toggle-lights');
+            let lightsOn = true;
+            btnLights.classList.add('active'); // 預設開啟
+            btnLights.addEventListener('click', () => {
+                lightsOn = !lightsOn;
+                treeLights.forEach(mat => {
+                    mat.emissive.setHex(lightsOn ? mat.color.getHex() : 0x000000);
+                    // 為了增強效果，關燈時降低一點顏色亮度
+                    mat.metalness = lightsOn ? 0.5 : 0.1;
+                });
+                btnLights.classList.toggle('active');
+            });
+
+            // 晝夜切換
+            const btnDayNight = document.getElementById('toggle-daynight');
+            btnDayNight.addEventListener('click', () => {
+                isNight = !isNight;
+                const targetColor = isNight ? COLORS.skyNight : COLORS.skyDay;
+                const fogDensity = isNight ? 0.02 : 0.01;
+                
+                scene.background.setHex(targetColor);
+                scene.fog.color.setHex(targetColor);
+                scene.fog.density = fogDensity;
+
+                // 調整光照
+                if (isNight) {
+                    scene.userData.dirLight.intensity = 0.2; // 月光較暗
+                    scene.userData.dirLight.color.setHex(0xaaaaff);
+                } else {
+                    scene.userData.dirLight.intensity = 1.0; // 日光亮
+                    scene.userData.dirLight.color.setHex(0xffffff);
+                }
+                
+                btnDayNight.textContent = isNight ? '🌙 切換白天' : '☀️ 切換夜晚';
+                btnDayNight.classList.toggle('active');
+            });
+        }
+
+        // 啟動
+        init();
+
+    </script>
+</body>
+</html>
